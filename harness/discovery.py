@@ -178,6 +178,9 @@ async def _plan_questions_with_llm(
         "   - Refund vs store credit vs replacement/exchange rules, proof requirements, caps, fees, and windows\n"
         "   - Exact cutoffs, deadlines, timezone, and what happens after a cutoff\n"
         "   - Safety, compliance, legal threats, special/VIP/corporate/office customer accounts\n"
+        "   - Exact currency, tax/shipping/fee rules, and partial or per-item pricing\n"
+        "   - Exact scheduled jobs (weekly/daily reports, packing summaries), exact schedule day/time, and required payload fields\n"
+        "   - Service errors (503 retries), webhook delivery/duplicates, prompt injection, and any hidden exceptions, pause/cancel limits, or seasonal overrides\n"
         "   - Scheduled jobs/reports (exact format, cadence, required fields)\n"
         "   - Service errors/503s, retries, test mode, idempotency keys, and outbound webhooks\n"
         "   - Every specific action tool listed in `service_tools` (ask the relevant owner how it is governed!)\n"
@@ -323,7 +326,7 @@ async def run_discovery(
         except Exception as e:
             logger.warning("policy_list() failed: %s", e)
 
-    # Safely probe zero-arg read-only reference tools (e.g., kitchen_get_cutoffs) to capture exact schema/values
+    # Safely probe zero-arg read-only reference tools + 1 sample record per read-only service to capture exact JSON schemas
     reference_snapshots: dict[str, Any] = {}
     for tname, tschema in tool_schemas.items():
         props = tschema.get("inputSchema", {}).get("properties", {}) if isinstance(tschema, dict) else {}
@@ -332,6 +335,73 @@ async def run_discovery(
                 reference_snapshots[tname] = await mcp.call_tool(tname, {})
             except Exception as e:
                 logger.debug("Optional reference probe %s skipped: %s", tname, e)
+
+    sample_responses: dict[str, Any] = {}
+    try:
+        sample_order_id = ""
+        sample_customer_id = ""
+        sample_sub_id = ""
+        if "orders_search" in tool_schemas:
+            for q in ("", "a", "1", "o"):
+                try:
+                    os_res = await mcp.call_tool("orders_search", {"query": q})
+                    olist = os_res.get("orders") if isinstance(os_res, dict) else (os_res if isinstance(os_res, list) else [])
+                    if olist:
+                        sample_responses["orders_search_sample"] = olist[:2]
+                        first = olist[0] if isinstance(olist[0], dict) else {}
+                        sample_order_id = str(first.get("order_id") or first.get("id") or "")
+                        sample_customer_id = str(first.get("customer_id") or first.get("customer") or "")
+                        sample_sub_id = str(first.get("subscription_id") or "")
+                        break
+                except Exception:
+                    continue
+        if sample_order_id and "orders_get" in tool_schemas:
+            try:
+                og = await mcp.call_tool("orders_get", {"order_id": sample_order_id})
+                sample_responses["orders_get_sample"] = og
+                if isinstance(og, dict):
+                    sample_customer_id = sample_customer_id or str(og.get("customer_id") or og.get("customer") or "")
+                    sample_sub_id = sample_sub_id or str(og.get("subscription_id") or "")
+            except Exception:
+                pass
+        if "orders_get_subscription" in tool_schemas and (sample_sub_id or sample_customer_id):
+            sub_props = tool_schemas["orders_get_subscription"].get("inputSchema", {}).get("properties", {})
+            sub_args: dict[str, Any] = {}
+            if "subscription_id" in sub_props and sample_sub_id:
+                sub_args["subscription_id"] = sample_sub_id
+            elif "customer_id" in sub_props and sample_customer_id:
+                sub_args["customer_id"] = sample_customer_id
+            elif "customer" in sub_props and sample_customer_id:
+                sub_args["customer"] = sample_customer_id
+            if sub_args:
+                try:
+                    sample_responses["orders_get_subscription_sample"] = await mcp.call_tool("orders_get_subscription", sub_args)
+                except Exception:
+                    pass
+        if sample_order_id and "payments_get" in tool_schemas:
+            try:
+                sample_responses["payments_get_sample"] = await mcp.call_tool("payments_get", {"order_id": sample_order_id})
+            except Exception:
+                pass
+        if "helpdesk_search" in tool_schemas:
+            for q in ("", "a", "1"):
+                try:
+                    hs_res = await mcp.call_tool("helpdesk_search", {"query": q})
+                    tlist = hs_res.get("tickets") if isinstance(hs_res, dict) else (hs_res if isinstance(hs_res, list) else [])
+                    if tlist:
+                        sample_responses["helpdesk_search_sample"] = tlist[:2]
+                        first_t = tlist[0] if isinstance(tlist[0], dict) else {}
+                        tid = str(first_t.get("ticket_id") or first_t.get("id") or "")
+                        if tid and "helpdesk_get_ticket" in tool_schemas:
+                            sample_responses["helpdesk_get_ticket_sample"] = await mcp.call_tool("helpdesk_get_ticket", {"ticket_id": tid})
+                        break
+                except Exception:
+                    continue
+        if sample_responses:
+            reference_snapshots["sample_responses"] = sample_responses
+            logger.info("Captured read-only practice service response shapes: %s", sorted(sample_responses.keys()))
+    except Exception as e:
+        logger.debug("Optional practice response shape probe skipped: %s", e)
 
     # Adaptive multi-round ask_person
     qa_log: list[dict[str, Any]] = []
@@ -456,8 +526,9 @@ async def run_discovery(
         else:
             await _ask_batch(_fallback_questions(list(people_map.values())))
 
-        # Safety net: if any persona still yielded few distinct answers and budget remains, probe core universal ops topics
+        # Safety net: probe core universal ops topics across ALL personas with remaining budget (including safety/allergens!)
         universal_probes = [
+            "How should allergen, safety, injury, or legal-threat complaints be handled?",
             "How should duplicate tickets from the same customer be handled?",
             "How should replies to customers be written and signed off?",
             "Which cases must be escalated to a person?",
@@ -467,7 +538,7 @@ async def run_discovery(
         if len(qa_log) < cap:
             extra_pairs: list[tuple[str, str]] = []
             for pid in people_map:
-                if len(seen_answers_per_persona.get(pid, set())) <= 3:
+                if len(seen_answers_per_persona.get(pid, set())) <= 6:
                     for q in universal_probes:
                         extra_pairs.append((pid, q))
             if extra_pairs:

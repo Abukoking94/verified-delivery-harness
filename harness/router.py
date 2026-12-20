@@ -142,7 +142,7 @@ class StageRouter:
         builder_uses_groq = has_groq and (
             self.config.builder_model.startswith("openai/")
             or self.config.builder_model.startswith("qwen/")
-            or (not self.config.builder_model.startswith("@cf/") and "/" not in self.config.builder_model)
+            or self.config.builder_model.startswith("llama-")
         )
         builder_uses_cf = (not builder_uses_groq) and has_cf and self.config.builder_model.startswith("@cf/")
         builder_uses_openrouter = (not builder_uses_groq) and (not builder_uses_cf) and ("/" in self.config.builder_model) and bool(self.config.openrouter_api_key)
@@ -161,14 +161,15 @@ class StageRouter:
                     reason="Cross-family examiner (Google Gemini) strictly separated from Groq Llama 3.3 70B builder",
                 )
             if has_groq:
+                ex_mod = self.config.examiner_model if (self.config.examiner_model.startswith("openai/") or self.config.examiner_model.startswith("qwen/")) else "openai/gpt-oss-120b"
                 return StageRoute(
                     stage=st,
                     harness_name="isolated-holdout-examiner",
                     provider="groq",
-                    model=self.config.builder_model,
-                    fallback_provider="gemini" if self.config.gemini_api_key else "groq",
-                    fallback_model=self.config.extractor_model if self.config.gemini_api_key else self.config.groq_fast_model,
-                    reason="Cross-family examiner (Meta Llama 3.3 70B on Groq) independent from builder",
+                    model=ex_mod,
+                    fallback_provider="groq",
+                    fallback_model=self.config.groq_fast_model,
+                    reason="Cross-family examiner (Groq GPT-OSS-120B) strictly separated from Google Gemini builder",
                 )
             if has_cf:
                 return StageRoute(
@@ -258,11 +259,11 @@ class StageRouter:
         return StageRoute(
             stage=st,
             harness_name=f"staged-builder-{st}",
-            provider="gemini" if self.config.gemini_api_key else "openrouter",
-            model=primary_model if self.config.gemini_api_key else self.config.fallback_openrouter_model,
-            fallback_provider="openrouter" if self.config.openrouter_api_key else "",
-            fallback_model=self.config.fallback_openrouter_model,
-            reason="Full flash reasoning/coding model for accurate spec compilation and domain code generation",
+            provider="gemini" if self.config.gemini_api_key else ("groq" if has_groq else "openrouter"),
+            model=primary_model if self.config.gemini_api_key else (self.config.groq_fast_model if has_groq else self.config.fallback_openrouter_model),
+            fallback_provider="groq" if has_groq else ("openrouter" if self.config.openrouter_api_key else ""),
+            fallback_model="openai/gpt-oss-120b" if has_groq else self.config.fallback_openrouter_model,
+            reason="Google Gemini 3 Flash Preview (1M context, high TPM) for complete spec compilation, planning, and Python implementation",
         )
 
     def describe_routes(self) -> list[dict[str, Any]]:

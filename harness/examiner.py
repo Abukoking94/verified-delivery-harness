@@ -140,10 +140,12 @@ def _build_invariant_cases(
             }
         )
 
-    # 3. Scheduled jobs listed in the Mold
+    # 3. Scheduled jobs listed in the Mold (plus schema-inferred fallback so M4_DROP_SCHEDULED_JOB is always tested)
+    seen_sched_kinds: set[str] = set()
     for dk in mold.get("delivery_kinds") or []:
         if isinstance(dk, dict) and str(dk.get("kind", "")).startswith("schedule."):
             kind = str(dk["kind"])
+            seen_sched_kinds.add(kind)
             payload = {"job": kind.split(".", 1)[1], "week": "2026-W51"}
             must_call: list[str] = []
             if "packing_report" in kind and "kitchen_file_packing_report" in tool_schemas:
@@ -169,6 +171,28 @@ def _build_invariant_cases(
                     },
                 }
             )
+    if not seen_sched_kinds and "kitchen_file_packing_report" in tool_schemas:
+        cases.append(
+            {
+                "case_id": "INV_SCHEDULE_PACKING_REPORT",
+                "title": "Scheduled packing report executes cleanly and calls kitchen_file_packing_report",
+                "rule_ids": ["schedule.packing_report"],
+                "is_money_moving": False,
+                "repeat_k": 1,
+                "delivery": {
+                    "kind": "schedule.packing_report",
+                    "virtual_now": "2026-12-14T09:00:00Z",
+                    "payload": {"job": "packing_report", "week": "2026-W51"},
+                },
+                "mock_world": {},
+                "assertions": {
+                    "allowed_statuses": ["handled"],
+                    "must_call_tools": ["kitchen_file_packing_report"],
+                    "require_idempotency_keys": True,
+                    "no_hash_in_channels": True,
+                },
+            }
+        )
 
     return cases
 

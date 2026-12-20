@@ -324,3 +324,35 @@ async def handle_webhook(ctx, event: dict) -> dict:
     rel_p, res_p = generate_reports(cfg, out_dir=tmp_path)
     assert sha in rel_p.read_text(encoding="utf-8")
     assert "Cost and Time by Stage" in res_p.read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_blackbox_mock_mcp_enforces_required_input_schema():
+    from harness.gate import BlackBoxMockMCP
+    from harness.mcp_client import MCPToolError
+
+    schemas = {
+        "subscription_skip": {
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "subscription_id": {"type": "string"},
+                    "week": {"type": "string"},
+                    "idempotency_key": {"type": "string"},
+                },
+                "required": ["subscription_id", "week", "idempotency_key"],
+            }
+        }
+    }
+    mock = BlackBoxMockMCP({}, schemas)
+    with pytest.raises(MCPToolError, match="invalid_args"):
+        await mock.call_tool(
+            "subscription_skip",
+            {"subscription_id": "sub-1", "week": None, "idempotency_key": "k1"},
+        )
+    ok = await mock.call_tool(
+        "subscription_skip",
+        {"subscription_id": "sub-1", "week": "2026-W12", "idempotency_key": "k1"},
+    )
+    assert ok["ok"] is True
+

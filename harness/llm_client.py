@@ -304,9 +304,9 @@ class LLMClient:
                             max_tokens=max_tokens,
                         )
                     elif provider == "groq":
-                        # Python code tokenizes ~2.5 chars/token; keep prompt+max_tokens strictly <= 7600 for 8k TPM
-                        est_in = int((len(system_prompt) + len(user_prompt)) / 2.2) + 250
-                        groq_max = max(512, min(max_tokens, 7600 - est_in))
+                        # Keep prompt + max_tokens safely inside Groq's 8,000 TPM cap without starving code generation
+                        est_in = int((len(system_prompt) + len(user_prompt)) / 3.2) + 150
+                        groq_max = max(512, min(max_tokens, 7800 - est_in))
                         coro = self._call_openai_compat(
                             base_url="https://api.groq.com/openai/v1",
                             api_key=self.config.groq_api_key,
@@ -377,20 +377,25 @@ class LLMClient:
                         self._exhausted_providers[provider] = time.monotonic() + 1800.0
                         logger.warning("Provider %s hit daily quota cap; bypassing for 30m", provider)
                     elif provider == "gemini" and "429" in err_desc and "exceeded your current quota" in low_body:
-                        # Gemini free-tier quota hit: skip for 5 min so runtime calls fail over immediately without latency
-                        self._exhausted_providers[provider] = time.monotonic() + 300.0
-                        logger.warning("Provider gemini hit quota cap; bypassing for 5m")
+                        # Gemini free-tier RPM resets in ~15-30s; daily quota says PerDay/FreeTier
+                        if any(k in low_body for k in ("perday", "free_tier_requests", "daily")):
+                            self._exhausted_providers[provider] = time.monotonic() + 300.0
+                            logger.warning("Provider gemini hit daily quota cap; bypassing for 5m")
+                        else:
+                            saw_transient = True
+                            logger.info("Gemini RPM limit hit on %s; sleeping 15s", model)
+                            await asyncio.sleep(15.0)
                     elif provider == "groq" and "429" in err_desc and stage not in {"runtime_extract", "discover"}:
                         # Groq per-minute TPM window resets quickly (~15-35s); wait once and retry the same 120B model!
                         saw_transient = True
-                        wait_s = 18.0
+                        wait_s = 22.0
                         m_sec = re.search(r"try again in\s+(\d+(?:\.\d+)?)s", resp_body, flags=re.I)
                         if m_sec:
-                            wait_s = min(45.0, float(m_sec.group(1)) + 2.0)
+                            wait_s = min(50.0, float(m_sec.group(1)) + 8.0)
                         logger.info("Groq TPM window hit on %s/%s; sleeping %.1fs before continuing", provider, model, wait_s)
                         await asyncio.sleep(wait_s)
-                        est_in2 = int((len(system_prompt) + len(user_prompt)) / 2.2) + 250
-                        groq_max2 = max(512, min(max_tokens, 7600 - est_in2))
+                        est_in2 = int((len(system_prompt) + len(user_prompt)) / 3.2) + 150
+                        groq_max2 = max(512, min(max_tokens, 7800 - est_in2))
                         try:
                             res2 = await asyncio.wait_for(
                                 self._call_openai_compat(

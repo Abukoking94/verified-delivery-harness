@@ -13,6 +13,7 @@ from typing import Any
 from harness.app_shell.context import AppContext
 from harness.config import HarnessConfig
 from harness.llm_client import LLMClient
+from harness.mcp_client import MCPToolError
 from harness.store import StateStore, now_iso
 
 logger = logging.getLogger("harness.gate")
@@ -43,6 +44,31 @@ class BlackBoxMockMCP:
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
         self.calls.append({"tool": name, "arguments": copy.deepcopy(arguments)})
+
+        # Enforce real MCP inputSchema required fields & primitive types so invalid_args (e.g. week=None) fail the Gate
+        schema = (self.tool_schemas or {}).get(name) or {}
+        inp = schema.get("inputSchema") if isinstance(schema, dict) else None
+        if isinstance(inp, dict):
+            props = inp.get("properties") if isinstance(inp.get("properties"), dict) else {}
+            req_fields = inp.get("required") if isinstance(inp.get("required"), list) else []
+            for req in req_fields:
+                if req not in arguments or arguments[req] is None:
+                    raise MCPToolError(
+                        name,
+                        {"code": "invalid_args", "message": f"{name}: missing required argument {req}"},
+                    )
+                expected_t = (props.get(req) or {}).get("type") if isinstance(props.get(req), dict) else None
+                val_arg = arguments[req]
+                if expected_t == "string" and (not isinstance(val_arg, str) or not val_arg.strip()):
+                    raise MCPToolError(
+                        name,
+                        {"code": "invalid_args", "message": f"{name}: argument {req} must be a non-empty string"},
+                    )
+                if expected_t == "integer" and (isinstance(val_arg, bool) or not isinstance(val_arg, int)):
+                    raise MCPToolError(
+                        name,
+                        {"code": "invalid_args", "message": f"{name}: argument {req} must be an integer"},
+                    )
 
         if name in self.mock_world:
             val = self.mock_world[name]

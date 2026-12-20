@@ -55,7 +55,7 @@ class HarnessConfig:
     sandbox_mode: bool = False
     budget_usd: float = 5.0
     builder_model: str = "openai/gpt-oss-120b"
-    analyst_model: str = "openai/gpt-oss-120b"
+    analyst_model: str = "openai/gpt-oss-20b"
     groq_fast_model: str = "openai/gpt-oss-20b"
     examiner_model: str = "gemini-3.1-flash-lite"
     git_remote: str = ""
@@ -172,7 +172,7 @@ def get_config() -> HarnessConfig:
         budget_usd=budget_usd,
         extractor_model=os.environ.get("EXTRACTOR_MODEL", "gemini-3.1-flash-lite").strip(),
         builder_model=os.environ.get("BUILDER_MODEL", "openai/gpt-oss-120b").strip(),
-        analyst_model=os.environ.get("ANALYST_MODEL", "openai/gpt-oss-120b").strip(),
+        analyst_model=os.environ.get("ANALYST_MODEL", "openai/gpt-oss-20b").strip(),
         groq_fast_model=os.environ.get("GROQ_FAST_MODEL", "openai/gpt-oss-20b").strip(),
         examiner_model=os.environ.get(
             "EXAMINER_MODEL", "gemini-3.1-flash-lite"

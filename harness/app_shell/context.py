@@ -259,7 +259,7 @@ class AppContext:
         *,
         approval_id: str,
         ticket_id: str,
-        order_id: str,
+        order_id: str = "",
         action: dict[str, Any],
     ) -> None:
         self.store.save_pending_approval(

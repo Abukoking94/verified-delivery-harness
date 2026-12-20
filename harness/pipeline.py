@@ -886,16 +886,32 @@ class DeliveryPipeline:
             run_mutations=True,
             llm=self.llm,
         )
-        if not gate_rep.passed:
-            # One fast black-box repair attempt during live shift
-            rep = await repair_domain_logic(
-                llm=self.llm,
-                run_id=run_id,
-                mold=updated_mold,
-                tool_schemas=tool_schemas,
-                current_code=cand_logic_path.read_text(encoding="utf-8"),
-                blackbox_failures=gate_rep.sanitized_failures[:10],
+        change_repair = 0
+        best_change_code = cand_logic_path.read_text(encoding="utf-8")
+        best_change_rep = gate_rep
+        while not gate_rep.passed and change_repair < 4:
+            change_repair += 1
+            logger.warning(
+                "Change gate failed for %s v%s (repair %d/4, best=%d/%d): %s",
+                product_id,
+                new_version,
+                change_repair,
+                best_change_rep.passed_cases,
+                best_change_rep.total_cases,
+                best_change_rep.sanitized_failures[:5],
             )
+            try:
+                rep = await repair_domain_logic(
+                    llm=self.llm,
+                    run_id=run_id,
+                    mold=updated_mold,
+                    tool_schemas=tool_schemas,
+                    current_code=best_change_code,
+                    blackbox_failures=best_change_rep.sanitized_failures[:12],
+                )
+            except Exception as rep_err:
+                logger.warning("Change repair %d failed (%s); keeping best candidate", change_repair, rep_err)
+                continue
             cand_logic_path.write_text(rep.code, encoding="utf-8")
             gate_rep = await run_verification_gate(
                 config=self.config,
@@ -909,6 +925,18 @@ class DeliveryPipeline:
                 run_mutations=True,
                 llm=self.llm,
             )
+            if gate_rep.passed or (
+                gate_rep.passed_cases > best_change_rep.passed_cases
+                or (
+                    gate_rep.passed_cases == best_change_rep.passed_cases
+                    and len(gate_rep.sanitized_failures) <= len(best_change_rep.sanitized_failures)
+                )
+            ):
+                best_change_code = rep.code
+                best_change_rep = gate_rep
+            else:
+                cand_logic_path.write_text(best_change_code, encoding="utf-8")
+                gate_rep = best_change_rep
 
         killed = sum(1 for m in gate_rep.mutation_results if m.get("killed"))
         total_mut = len(gate_rep.mutation_results)
